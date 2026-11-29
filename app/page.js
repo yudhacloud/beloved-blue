@@ -2,11 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import styles from "./page.module.css";
 import { supabase } from "../lib/supabase";
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const IMAGE_BUCKET = "chat-images";
+const IMAGE_TYPES = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 
 const AUTH_EMAILS = {
   blackloved: "blackloved@beloved-blue.example",
@@ -20,9 +27,68 @@ function getUsername(user) {
   );
 }
 
-function ChatRoom({ conversationId, user, partnerId, onBack }) {
+function ChatImage({ path }) {
+  const [signedUrl, setSignedUrl] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+
+    supabase.storage
+      .from(IMAGE_BUCKET)
+      .createSignedUrl(path, 60 * 60)
+      .then(({ data, error: signedUrlError }) => {
+        if (!active) return;
+        if (signedUrlError) {
+          setError(signedUrlError.message);
+        } else {
+          setSignedUrl(data.signedUrl);
+        }
+      })
+      .catch((signedUrlError) => {
+        if (!active) return;
+        setError(
+          signedUrlError instanceof Error
+            ? signedUrlError.message
+            : String(signedUrlError),
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [path]);
+
+  if (error) {
+    return <span className={styles.imageError}>Gambar gagal dimuat.</span>;
+  }
+  if (!signedUrl) {
+    return <span className={styles.imageLoading}>Memuat gambar...</span>;
+  }
+
+  return (
+    <a
+      className={styles.chatImageLink}
+      href={signedUrl}
+      rel="noreferrer"
+      target="_blank"
+    >
+      <Image
+        alt="Gambar yang dikirim"
+        className={styles.chatImage}
+        height={480}
+        src={signedUrl}
+        unoptimized
+        width={640}
+      />
+    </a>
+  );
+}
+
+function ChatRoom({ conversationId, user, onBack }) {
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState("");
+  const [selectedImage, setSelectedImage] = useState(null);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -33,8 +99,8 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
   useEffect(() => {
     let active = true;
 
-    const channel = supabase
-      .channel(`chat-${conversationId}`)
+    const messagesChannel = supabase
+      .channel(`chat-messages-${conversationId}`)
       .on(
         "postgres_changes",
         {
@@ -55,22 +121,7 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
           });
         },
       )
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "conversations",
-          filter: `id=eq.${conversationId}`,
-        },
-        ({ new: conversation }) => {
-          const clearAt = conversation.messages_cleared_at;
-          if (!active || !clearAt || clearAt === lastClearAt.current) return;
-          lastClearAt.current = clearAt;
-          setMessages([]);
-        },
-      )
-      .subscribe(async (status) => {
+      .subscribe(async (status, channelError) => {
         if (!active) return;
 
         if (status === "SUBSCRIBED") {
@@ -78,7 +129,9 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
           const [messagesResult, conversationResult] = await Promise.all([
             supabase
               .from("messages")
-              .select("id, conversation_id, sender_id, body, created_at")
+              .select(
+                "id, conversation_id, sender_id, body, image_path, created_at",
+              )
               .eq("conversation_id", conversationId)
               .order("created_at", { ascending: true }),
             supabase
@@ -116,39 +169,119 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
           setConnected(false);
           setLoading(false);
+          console.error("Supabase message subscription failed", channelError);
           setError(
-            "Koneksi realtime gagal. Periksa pengaturan Realtime dan policy RLS Supabase.",
+            `Koneksi realtime pesan gagal (${channelError?.message || status}). Periksa publication tabel messages dan policy SELECT RLS.`,
           );
         } else if (status === "CLOSED") {
           setConnected(false);
         }
       });
 
+    const conversationChannel = supabase
+      .channel(`chat-clear-${conversationId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "conversations",
+          filter: `id=eq.${conversationId}`,
+        },
+        ({ new: conversation }) => {
+          const clearAt = conversation.messages_cleared_at;
+          if (!active || !clearAt || clearAt === lastClearAt.current) return;
+          lastClearAt.current = clearAt;
+          setMessages([]);
+        },
+      )
+      .subscribe((status, channelError) => {
+        if (!active) return;
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          console.error("Supabase clear-chat subscription failed", channelError);
+          setError(
+            `Sinkronisasi Clear chat realtime gagal (${channelError?.message || status}). Aktifkan tabel conversations di publication supabase_realtime.`,
+          );
+        }
+      });
+
     return () => {
       active = false;
-      void supabase.removeChannel(channel);
+      void supabase.removeChannel(messagesChannel);
+      void supabase.removeChannel(conversationChannel);
     };
   }, [conversationId]);
 
   async function sendMessage(event) {
     event.preventDefault();
     const body = draft.trim();
-    if (!body || sending || clearing) return;
+    if ((!body && !selectedImage) || sending || clearing) return;
 
     setSending(true);
     setError("");
+    let imagePath = null;
+
+    if (selectedImage) {
+      const extension = IMAGE_TYPES[selectedImage.type];
+      imagePath = `${conversationId}/${user.id}/${crypto.randomUUID()}.${extension}`;
+      const { error: uploadError } = await supabase.storage
+        .from(IMAGE_BUCKET)
+        .upload(imagePath, selectedImage, {
+          cacheControl: "3600",
+          contentType: selectedImage.type,
+          upsert: false,
+        });
+
+      if (uploadError) {
+        setError(`Gagal mengunggah gambar: ${uploadError.message}`);
+        setSending(false);
+        return;
+      }
+    }
+
     const { error: sendError } = await supabase.from("messages").insert({
       conversation_id: conversationId,
       sender_id: user.id,
-      body,
+      body: body || null,
+      image_path: imagePath,
     });
 
     if (sendError) {
-      setError(`Pesan gagal dikirim: ${sendError.message}`);
+      if (imagePath) {
+        const { error: cleanupError } = await supabase.storage
+          .from(IMAGE_BUCKET)
+          .remove([imagePath]);
+        setError(
+          cleanupError
+            ? `Pesan gagal dikirim: ${sendError.message}. Gambar sementara juga gagal dihapus: ${cleanupError.message}`
+            : `Pesan gagal dikirim: ${sendError.message}`,
+        );
+      } else {
+        setError(`Pesan gagal dikirim: ${sendError.message}`);
+      }
     } else {
       setDraft("");
+      setSelectedImage(null);
     }
     setSending(false);
+  }
+
+  function selectImage(event) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+
+    if (!IMAGE_TYPES[file.type]) {
+      setError("Pilih gambar JPG, PNG, WebP, atau GIF.");
+      return;
+    }
+    if (file.size > MAX_IMAGE_SIZE) {
+      setError("Ukuran gambar maksimal 5 MB.");
+      return;
+    }
+
+    setError("");
+    setSelectedImage(file);
   }
 
   async function clearChat() {
@@ -159,6 +292,18 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
 
     setClearing(true);
     setError("");
+    const { data: imageMessages, error: imageLookupError } = await supabase
+      .from("messages")
+      .select("image_path")
+      .eq("conversation_id", conversationId)
+      .not("image_path", "is", null);
+
+    if (imageLookupError) {
+      setError(`Gagal menyiapkan penghapusan gambar: ${imageLookupError.message}`);
+      setClearing(false);
+      return;
+    }
+
     const { data: clearAt, error: clearError } = await supabase.rpc(
       "clear_conversation_messages",
       { target_conversation_id: conversationId },
@@ -169,6 +314,20 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
     } else {
       lastClearAt.current = clearAt;
       setMessages([]);
+      const imagePaths = (imageMessages ?? [])
+        .map((message) => message.image_path)
+        .filter(Boolean);
+
+      if (imagePaths.length > 0) {
+        const { error: imageDeleteError } = await supabase.storage
+          .from(IMAGE_BUCKET)
+          .remove(imagePaths);
+        if (imageDeleteError) {
+          setError(
+            `Pesan terhapus, tetapi sebagian gambar gagal dihapus: ${imageDeleteError.message}`,
+          );
+        }
+      }
     }
     setClearing(false);
   }
@@ -193,7 +352,7 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
           </div>
         </div>
         <div className={styles.chatActions}>
-          <span className={styles.chatId}>ID: {partnerId.slice(0, 8)}…</span>
+          <span className={styles.chatId}>CHAT PRIBADI</span>
           <button
             aria-label="Hapus semua pesan"
             className={styles.clearButton}
@@ -246,7 +405,8 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
                 className={`${styles.messageBubble} ${ownMessage ? styles.ownMessage : styles.theirMessage
                   }`}
               >
-                <p>{message.body}</p>
+                {message.image_path && <ChatImage path={message.image_path} />}
+                {message.body && <p>{message.body}</p>}
                 <time dateTime={message.created_at}>
                   {new Date(message.created_at).toLocaleTimeString("id-ID", {
                     hour: "2-digit",
@@ -261,7 +421,63 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
 
       {error && <p className={styles.errorBanner}>{error}</p>}
 
+      {selectedImage && (
+        <div className={styles.attachmentPreview}>
+          <span className={styles.attachmentBadge}>IMG</span>
+          <span className={styles.attachmentName}>{selectedImage.name}</span>
+          <button
+            aria-label="Batalkan gambar"
+            className={styles.removeAttachment}
+            onClick={() => setSelectedImage(null)}
+            type="button"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       <form className={styles.composer} onSubmit={sendMessage}>
+        <label
+          aria-label="Pilih gambar"
+          className={styles.attachButton}
+          htmlFor="chat-image"
+          title="Pilih gambar (maks. 5 MB)"
+        >
+          <svg
+            aria-hidden="true"
+            fill="none"
+            height="19"
+            viewBox="0 0 20 20"
+            width="19"
+          >
+            <rect
+              height="13"
+              rx="2.5"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              width="15"
+              x="2.5"
+              y="3.5"
+            />
+            <circle cx="7" cy="8" r="1.4" fill="currentColor" />
+            <path
+              d="m4 14 4-4 2.5 2.5 2-2L16 14"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="1.4"
+            />
+          </svg>
+          <span>Foto</span>
+        </label>
+        <input
+          accept={Object.keys(IMAGE_TYPES).join(",")}
+          className={styles.hiddenFileInput}
+          disabled={sending || clearing}
+          id="chat-image"
+          onChange={selectImage}
+          type="file"
+        />
         <input
           aria-label="Tulis pesan"
           autoComplete="off"
@@ -269,14 +485,17 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
           placeholder="Tulis pesan..."
           value={draft}
         />
-        <button disabled={!draft.trim() || sending || clearing} type="submit">
+        <button
+          disabled={(!draft.trim() && !selectedImage) || sending || clearing}
+          type="submit"
+        >
           {sending ? "Mengirim..." : "Kirim"}
           <span aria-hidden="true">↗</span>
         </button>
       </form>
       <p className={styles.encryptionNote}>
-        Pesan tersimpan di database Supabase dan hanya dapat diakses peserta
-        percakapan sesuai policy RLS.
+        Pesan dan gambar disimpan secara privat di Supabase dan hanya dapat
+        diakses peserta percakapan.
       </p>
     </section>
   );
@@ -285,12 +504,12 @@ function ChatRoom({ conversationId, user, partnerId, onBack }) {
 export default function Home() {
   const [user, setUser] = useState(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [conversationResolvedFor, setConversationResolvedFor] = useState(null);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [partnerId, setPartnerId] = useState("");
   const [conversationId, setConversationId] = useState("");
   const [working, setWorking] = useState(false);
-  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -299,7 +518,10 @@ export default function Home() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       setUser(session?.user ?? null);
-      if (_event === "SIGNED_OUT") setConversationId("");
+      if (_event === "SIGNED_OUT") {
+        setConversationId("");
+        setConversationResolvedFor(null);
+      }
     });
 
     supabase.auth
@@ -319,11 +541,52 @@ export default function Home() {
     };
   }, []);
 
+  const userId = user?.id;
+
+  useEffect(() => {
+    if (!userId) return;
+
+    let active = true;
+
+    async function restoreConversation() {
+      const { data, error: lookupError } = await supabase
+        .rpc("get_or_create_private_conversation");
+
+      if (!active) return;
+
+      if (lookupError) {
+        setError(`Gagal memulihkan percakapan: ${lookupError.message}`);
+        setConversationId("");
+      } else if (data) {
+        setConversationId(data);
+      } else {
+        setConversationId("");
+        setError("Supabase tidak mengembalikan ID percakapan.");
+      }
+
+      setConversationResolvedFor(userId);
+    }
+
+    void restoreConversation().catch((restoreError) => {
+      if (!active) return;
+      const message =
+        restoreError instanceof Error
+          ? restoreError.message
+          : String(restoreError);
+      setError(`Gagal memulihkan percakapan: ${message}`);
+      setConversationId("");
+      setConversationResolvedFor(userId);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [userId, restoreAttempt]);
+
   async function handleAuth(event) {
     event.preventDefault();
     setWorking(true);
     setError("");
-    setNotice("");
 
     const authEmail = AUTH_EMAILS[username.trim().toLowerCase()];
     if (!authEmail) {
@@ -340,86 +603,12 @@ export default function Home() {
     setWorking(false);
   }
 
-  async function startConversation(event) {
-    event.preventDefault();
-    const otherUserId = partnerId.trim();
-    if (!UUID_PATTERN.test(otherUserId)) {
-      setError("Masukkan UUID pengguna yang valid.");
-      return;
-    }
-    if (otherUserId === user.id) {
-      setError("Masukkan UUID pengguna lain, bukan UUID akun Anda sendiri.");
-      return;
-    }
-
-    setWorking(true);
-    setError("");
-    setNotice("");
-
-    const firstLookup = await supabase
-      .from("conversations")
-      .select("id")
-      .eq("user_1_id", user.id)
-      .eq("user_2_id", otherUserId)
-      .maybeSingle();
-
-    if (firstLookup.error) {
-      setError(`Gagal mencari percakapan: ${firstLookup.error.message}`);
-      setWorking(false);
-      return;
-    }
-
-    let foundConversation = firstLookup.data;
-    if (!foundConversation) {
-      const reverseLookup = await supabase
-        .from("conversations")
-        .select("id")
-        .eq("user_1_id", otherUserId)
-        .eq("user_2_id", user.id)
-        .maybeSingle();
-
-      if (reverseLookup.error) {
-        setError(`Gagal mencari percakapan: ${reverseLookup.error.message}`);
-        setWorking(false);
-        return;
-      }
-      foundConversation = reverseLookup.data;
-    }
-
-    if (!foundConversation) {
-      const created = await supabase
-        .from("conversations")
-        .insert({ user_1_id: user.id, user_2_id: otherUserId })
-        .select("id")
-        .single();
-
-      if (created.error) {
-        setError(`Gagal membuat percakapan: ${created.error.message}`);
-        setWorking(false);
-        return;
-      }
-      foundConversation = created.data;
-    }
-
-    setConversationId(foundConversation.id);
-    setWorking(false);
-  }
-
-  async function copyUserId() {
-    try {
-      await navigator.clipboard.writeText(user.id);
-      setNotice("UUID berhasil disalin. Bagikan kepada teman chat Anda.");
-    } catch {
-      setError("Tidak dapat menyalin UUID. Silakan salin secara manual.");
-    }
-  }
-
   async function signOut() {
     const { error: signOutError } = await supabase.auth.signOut();
     if (signOutError) setError(signOutError.message);
   }
 
-  if (checkingSession) {
+  if (checkingSession || (user && conversationResolvedFor !== user.id)) {
     return (
       <main className={styles.page}>
         <p className={styles.loadingPage}>Menyiapkan chat...</p>
@@ -449,32 +638,28 @@ export default function Home() {
           )}
         </header>
 
-        <section className={styles.hero}>
-          <div className={styles.eyebrow}>
-            <span>✳</span> SATU RUANG, DUA ORANG
-          </div>
-          <h1>
-            Obrolan yang
-            <br />
-            terasa <em>lebih dekat.</em>
-          </h1>
-          <p>
-            Ruang sederhana untuk bercakap berdua, kapan saja. Pesan baru hadir
-            langsung tanpa perlu memuat ulang.
-          </p>
-        </section>
+        {!conversationId && (
+          <section className={styles.hero}>
+            <div className={styles.eyebrow}>
+              <span>✳</span> SATU RUANG, DUA ORANG
+            </div>
+            <h1>
+              Obrolan yang
+              <br />
+              terasa <em>lebih dekat.</em>
+            </h1>
+            <p>
+              Ruang sederhana untuk bercakap berdua, kapan saja. Pesan baru hadir
+              langsung tanpa perlu memuat ulang.
+            </p>
+          </section>
+        )}
 
         {error && !conversationId && (
           <p className={styles.errorBanner} role="alert">
             {error}
           </p>
         )}
-        {notice && !conversationId && (
-          <p className={styles.noticeBanner} role="status">
-            {notice}
-          </p>
-        )}
-
         {!user ? (
           <section className={styles.authCard}>
             <div className={styles.cardHeading}>
@@ -518,7 +703,7 @@ export default function Home() {
             </p>
             <div className={styles.cardFoot}>
               <span>01 — AKUN</span>
-              <span>02 — TEMAN</span>
+              <span>02 — CARI RUANG</span>
               <span>03 — MULAI CHAT</span>
             </div>
           </section>
@@ -530,55 +715,35 @@ export default function Home() {
               setConversationId("");
               setError("");
             }}
-            partnerId={partnerId.trim()}
             user={user}
           />
         ) : (
           <section className={styles.startCard}>
             <div className={styles.cardHeading}>
               <div>
-                <span className={styles.stepLabel}>LANGKAH 02</span>
-                <h2>Undang satu orang</h2>
+                <span className={styles.stepLabel}>RUANG PRIBADI</span>
+                <h2>Ruang chat kalian</h2>
               </div>
-              <span className={styles.headingIcon}>02</span>
+              <span className={styles.headingIcon}>♡</span>
             </div>
             <p className={styles.startDescription}>
-              Bagikan ID Anda kepada teman. Minta ID mereka, lalu masukkan di
-              bawah untuk membuka ruang chat.
+              Percakapan khusus untuk blackloved dan blueloved. Ruang akan
+              terbuka otomatis tanpa perlu memasukkan UUID.
             </p>
-
-            <div className={styles.idBox}>
-              <div>
-                <span>ID ANDA</span>
-                <code>{user.id}</code>
-              </div>
-              <button onClick={copyUserId} type="button">
-                Salin ID
-              </button>
-            </div>
-
-            <form className={styles.partnerForm} onSubmit={startConversation}>
-              <label htmlFor="partner-id">ID teman (UUID)</label>
-              <div className={styles.partnerInputRow}>
-                <input
-                  autoCapitalize="off"
-                  autoComplete="off"
-                  id="partner-id"
-                  onChange={(event) => setPartnerId(event.target.value)}
-                  placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                  spellCheck="false"
-                  value={partnerId}
-                />
-                <button
-                  className={styles.primaryButton}
-                  disabled={working || !partnerId.trim()}
-                  type="submit"
-                >
-                  {working ? "Membuka..." : "Buka chat"}
-                  <span aria-hidden="true">↗</span>
-                </button>
-              </div>
-            </form>
+            <button
+              className={styles.primaryButton}
+              disabled={conversationResolvedFor !== user.id}
+              onClick={() => {
+                setError("");
+                setRestoreAttempt((attempt) => attempt + 1);
+              }}
+              type="button"
+            >
+              {conversationResolvedFor === user.id
+                ? "Coba buka chat lagi"
+                : "Membuka chat..."}
+              <span aria-hidden="true">↗</span>
+            </button>
             <div className={styles.accountFoot}>
               <span className={styles.accountAvatar}>
                 {getUsername(user)[0].toUpperCase()}
