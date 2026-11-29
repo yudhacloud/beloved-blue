@@ -27,6 +27,96 @@ function getUsername(user) {
   );
 }
 
+function NotificationControl() {
+  const [permission, setPermission] = useState("checking");
+
+  useEffect(() => {
+    let active = true;
+    let permissionStatus;
+
+    if (!("Notification" in window)) {
+      Promise.resolve().then(() => {
+        if (active) setPermission("unsupported");
+      });
+      return () => {
+        active = false;
+      };
+    }
+
+    if (!navigator.permissions?.query) {
+      Promise.resolve().then(() => {
+        if (active) setPermission(Notification.permission);
+      });
+      return () => {
+        active = false;
+      };
+    }
+
+    navigator.permissions
+      .query({ name: "notifications" })
+      .then((status) => {
+        permissionStatus = status;
+        if (active) setPermission(Notification.permission);
+        status.addEventListener("change", updatePermission);
+      })
+      .catch(() => {
+        if (active) setPermission(Notification.permission);
+      });
+
+    function updatePermission() {
+      if (active) setPermission(Notification.permission);
+    }
+
+    return () => {
+      active = false;
+      permissionStatus?.removeEventListener("change", updatePermission);
+    };
+  }, []);
+
+  async function enableNotifications() {
+    if (!("Notification" in window)) {
+      setPermission("unsupported");
+      return;
+    }
+
+    try {
+      const nextPermission =
+        Notification.permission === "default"
+          ? await Notification.requestPermission()
+          : Notification.permission;
+      setPermission(nextPermission);
+    } catch (requestError) {
+      console.error("Could not request notification permission", requestError);
+      setPermission("error");
+    }
+  }
+
+  const label = {
+    checking: "Memeriksa notif...",
+    default: "Aktifkan notif",
+    granted: "Notif aktif",
+    denied: "Notif diblokir",
+    unsupported: "Notif tidak didukung",
+    error: "Notif gagal diaktifkan",
+  }[permission];
+
+  return (
+    <button
+      className={styles.notificationButton}
+      disabled={permission !== "default"}
+      onClick={enableNotifications}
+      title={
+        permission === "denied"
+          ? "Izinkan notifikasi dari pengaturan situs di browser."
+          : "Tampilkan notifikasi pesan baru tanpa isi pesan."
+      }
+      type="button"
+    >
+      {label}
+    </button>
+  );
+}
+
 function ChatImage({ path }) {
   const [signedUrl, setSignedUrl] = useState("");
   const [error, setError] = useState("");
@@ -95,6 +185,7 @@ function ChatRoom({ conversationId, user, onBack }) {
   const [error, setError] = useState("");
   const [connected, setConnected] = useState(false);
   const lastClearAt = useRef(null);
+  const notifiedMessageIds = useRef(new Set());
 
   useEffect(() => {
     let active = true;
@@ -111,6 +202,43 @@ function ChatRoom({ conversationId, user, onBack }) {
         },
         ({ new: message }) => {
           if (!active) return;
+          if (
+            message.sender_id !== user.id &&
+            !notifiedMessageIds.current.has(message.id)
+          ) {
+            notifiedMessageIds.current.add(message.id);
+
+            if (document.visibilityState === "hidden") {
+              if ("Notification" in window && Notification.permission === "granted") {
+                try {
+                  const notification = new Notification("Beloved Blue", {
+                    body: "Ada pesan baru. Buka chat untuk melihatnya.",
+                    icon: "/favicon.ico",
+                    silent: true,
+                    tag: `beloved-blue-${message.id}`,
+                  });
+                  notification.onclick = () => {
+                    window.focus();
+                    notification.close();
+                  };
+                } catch (notificationError) {
+                  console.error(
+                    "Could not display incoming-message notification",
+                    notificationError,
+                  );
+                }
+              }
+
+              const sound = new Audio("/notif.wav");
+              sound.volume = 0.7;
+              void sound
+                .play()
+                .catch((soundError) =>
+                  console.warn("Could not play notification sound", soundError),
+                );
+            }
+          }
+
           setMessages((current) => {
             if (current.some((item) => item.id === message.id)) return current;
             return [...current, message].sort(
@@ -210,7 +338,7 @@ function ChatRoom({ conversationId, user, onBack }) {
       void supabase.removeChannel(messagesChannel);
       void supabase.removeChannel(conversationChannel);
     };
-  }, [conversationId]);
+  }, [conversationId, user.id]);
 
   async function sendMessage(event) {
     event.preventDefault();
@@ -630,9 +758,12 @@ export default function Home() {
             RUANG KECIL UNTUK BERBAGI CERITA
           </div>
           {user ? (
-            <button className={styles.signOutButton} onClick={signOut}>
-              Keluar
-            </button>
+            <div className={styles.headerUserActions}>
+              <NotificationControl />
+              <button className={styles.signOutButton} onClick={signOut}>
+                Keluar
+              </button>
+            </div>
           ) : (
             <span className={styles.headerLock}>PRIBADI · REALTIME</span>
           )}
