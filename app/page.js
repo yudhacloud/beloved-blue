@@ -755,7 +755,7 @@ export default function Home() {
           </Link>
           <div className={styles.headerCaption}>
             <span className={styles.headerDot} />
-            RUANG KECIL UNTUK BERBAGI CERITA
+            RUANG ACAK UNTUK BERBAGI CERITA
           </div>
           {user ? (
             <div className={styles.headerUserActions}>
@@ -772,16 +772,15 @@ export default function Home() {
         {!conversationId && (
           <section className={styles.hero}>
             <div className={styles.eyebrow}>
-              <span>✳</span> SATU RUANG, DUA ORANG
+              <span>✳</span> SATU RUANG, PERTEMUAN BARU
             </div>
             <h1>
-              Obrolan yang
+              Sapa orang baru,
               <br />
-              terasa <em>lebih dekat.</em>
+              <em>mulai cerita baru.</em>
             </h1>
             <p>
-              Ruang sederhana untuk bercakap berdua, kapan saja. Pesan baru hadir
-              langsung tanpa perlu memuat ulang.
+              Terhubung secara acak dan anonim dengan seseorang di luar sana. Tanpa profil rumit, pesan hadir langsung secara real-time.
             </p>
           </section>
         )}
@@ -852,14 +851,13 @@ export default function Home() {
           <section className={styles.startCard}>
             <div className={styles.cardHeading}>
               <div>
-                <span className={styles.stepLabel}>RUANG PRIBADI</span>
-                <h2>Ruang chat kalian</h2>
+                <span className={styles.stepLabel}>RUANG ACAK</span>
+                <h2>Temukan teman bicara</h2>
               </div>
               <span className={styles.headingIcon}>♡</span>
             </div>
             <p className={styles.startDescription}>
-              Percakapan khusus untuk blackloved dan blueloved. Ruang akan
-              terbuka otomatis tanpa perlu memasukkan UUID.
+              Kamu akan dipasangkan secara acak dengan pengguna lain yang sedang online. Percakapan bersifat sementara dan anonim.
             </p>
             <button
               className={styles.primaryButton}
@@ -871,7 +869,7 @@ export default function Home() {
               type="button"
             >
               {conversationResolvedFor === user.id
-                ? "Coba buka chat lagi"
+                ? "Mulai obrolan acak"
                 : "Membuka chat..."}
               <span aria-hidden="true">↗</span>
             </button>
