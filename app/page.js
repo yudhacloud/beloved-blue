@@ -211,11 +211,11 @@ function ChatRoom({ conversationId, user, onBack }) {
             if (document.visibilityState === "hidden") {
               if ("Notification" in window && Notification.permission === "granted") {
                 try {
-                  const notification = new Notification("Beloved Blue", {
+                  const notification = new Notification("Anonymous Blue", {
                     body: "Ada pesan baru. Buka chat untuk melihatnya.",
                     icon: "/favicon.ico",
                     silent: true,
-                    tag: `beloved-blue-${message.id}`,
+                    tag: `anonymous-blue-${message.id}`,
                   });
                   notification.onclick = () => {
                     window.focus();
@@ -469,7 +469,7 @@ function ChatRoom({ conversationId, user, onBack }) {
         <div className={styles.chatContact}>
           <div className={styles.avatar}>B</div>
           <div>
-            <h2>Beloved Blue</h2>
+            <h2>Anonymous Blue</h2>
             <p>
               <span
                 className={`${styles.connectionDot} ${connected ? styles.online : ""
@@ -480,7 +480,7 @@ function ChatRoom({ conversationId, user, onBack }) {
           </div>
         </div>
         <div className={styles.chatActions}>
-          <span className={styles.chatId}>CHAT PRIBADI</span>
+          <span className={styles.chatId}>RANDOM PERSON</span>
           <button
             aria-label="Hapus semua pesan"
             className={styles.clearButton}
@@ -751,7 +751,7 @@ export default function Home() {
         <header className={styles.siteHeader}>
           <Link className={styles.brand} href="/" aria-label="Beloved Blue">
             <span className={styles.brandMark}>B.</span>
-            <span>Beloved Blue</span>
+            <span>Anonymous Blue</span>
           </Link>
           <div className={styles.headerCaption}>
             <span className={styles.headerDot} />
@@ -884,8 +884,8 @@ export default function Home() {
         )}
 
         <footer className={styles.siteFooter}>
-          <span>Beloved Blue © 2026</span>
-          <span>DIBUAT UNTUK PERCAKAPAN YANG BERARTI</span>
+          <span>Anonymous Blue © 2026</span>
+          <span>Temukan Orang Random Disini</span>
           <span>SUPABASE REALTIME</span>
         </footer>
       </div>
