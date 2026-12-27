@@ -249,6 +249,27 @@ function ChatRoom({ conversationId, user, onBack }) {
           });
         },
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "messages",
+          filter: `conversation_id=eq.${conversationId}`,
+        },
+        ({ new: message }) => {
+          if (!active) return;
+          setMessages((current) =>
+            current
+              .map((item) => (item.id === message.id ? message : item))
+              .sort(
+                (a, b) =>
+                  new Date(a.created_at).getTime() -
+                  new Date(b.created_at).getTime(),
+              ),
+          );
+        },
+      )
       .subscribe(async (status, channelError) => {
         if (!active) return;
 
@@ -258,7 +279,7 @@ function ChatRoom({ conversationId, user, onBack }) {
             supabase
               .from("messages")
               .select(
-                "id, conversation_id, sender_id, body, image_path, created_at",
+                "id, conversation_id, sender_id, body, image_path, read_at, created_at",
               )
               .eq("conversation_id", conversationId)
               .order("created_at", { ascending: true }),
@@ -339,6 +360,43 @@ function ChatRoom({ conversationId, user, onBack }) {
       void supabase.removeChannel(conversationChannel);
     };
   }, [conversationId, user.id]);
+
+  useEffect(() => {
+    if (loading || document.visibilityState !== "visible") return;
+
+    let active = true;
+    const unreadIncoming = messages.filter(
+      (message) => message.sender_id !== user.id && !message.read_at,
+    );
+
+    if (unreadIncoming.length === 0) return;
+
+    void supabase
+      .from("messages")
+      .update({ read_at: new Date().toISOString() })
+      .eq("conversation_id", conversationId)
+      .neq("sender_id", user.id)
+      .is("read_at", null)
+      .then(({ error: readError }) => {
+        if (active && readError) {
+          const errorCode = readError.code ? ` (${readError.code})` : "";
+          const errorHint = readError.hint ? ` ${readError.hint}` : "";
+          setError(
+            `Gagal menandai pesan sebagai dibaca${errorCode}: ${readError.message}${errorHint}`,
+          );
+        }
+      })
+      .catch((readError) => {
+        if (!active) return;
+        const message =
+          readError instanceof Error ? readError.message : String(readError);
+        setError(`Gagal menandai pesan sebagai dibaca: ${message}`);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [conversationId, loading, messages, user.id]);
 
   async function sendMessage(event) {
     event.preventDefault();
@@ -541,6 +599,11 @@ function ChatRoom({ conversationId, user, onBack }) {
                     minute: "2-digit",
                   })}
                 </time>
+                {ownMessage && (
+                  <span className={styles.readStatus}>
+                    {message.read_at ? "Dibaca" : "Terkirim"}
+                  </span>
+                )}
               </div>
             </article>
           );

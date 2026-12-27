@@ -582,6 +582,14 @@
   text-align: right;
 }
 
+.readStatus {
+  display: block;
+  margin-top: 2px;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 8px;
+  text-align: right;
+}
+
 .theirMessage time {
   color: #9eafbf;
 }
