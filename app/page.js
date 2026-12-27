@@ -14,7 +14,7 @@ const IMAGE_TYPES = {
   "image/gif": "gif",
 };
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
-const READ_MESSAGE_RETENTION_MS = 60 * 1000;
+const READ_MESSAGE_RETENTION_MS = 40 * 1000;
 
 const AUTH_EMAILS = {
   blackloved: "blackloved@beloved-blue.example",

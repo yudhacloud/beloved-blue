@@ -1,7 +1,7 @@
 # Automatic deletion of read messages
 
-Read messages are removed from the chat after 60 seconds. The browser hides
-expired messages at the 60-second mark; a scheduled Edge Function permanently
+Read messages are removed from the chat after 40 seconds. The browser hides
+expired messages at the 40-second mark; a scheduled Edge Function permanently
 deletes their database rows and any attached files from the `chat-images`
 bucket. The server job runs once a minute, so permanent deletion happens on its
 next run after the retention period.

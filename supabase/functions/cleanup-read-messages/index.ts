@@ -2,7 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const BATCH_SIZE = 100;
 const IMAGE_BUCKET = "chat-images";
-const RETENTION_MS = 60 * 1000;
+const RETENTION_MS = 40 * 1000;
 
 function jsonResponse(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
