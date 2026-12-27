@@ -14,6 +14,7 @@ const IMAGE_TYPES = {
   "image/gif": "gif",
 };
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+const READ_MESSAGE_RETENTION_MS = 60 * 1000;
 
 const AUTH_EMAILS = {
   blackloved: "blackloved@beloved-blue.example",
@@ -24,6 +25,14 @@ function getUsername(user) {
   return (
     Object.entries(AUTH_EMAILS).find(([, authEmail]) => authEmail === user?.email)?.[0] ??
     "Akun"
+  );
+}
+
+function isExpiredReadMessage(message) {
+  return (
+    message.read_at &&
+    Date.now() - new Date(message.read_at).getTime() >=
+      READ_MESSAGE_RETENTION_MS
   );
 }
 
@@ -241,6 +250,7 @@ function ChatRoom({ conversationId, user, onBack }) {
 
           setMessages((current) => {
             if (current.some((item) => item.id === message.id)) return current;
+            if (isExpiredReadMessage(message)) return current;
             return [...current, message].sort(
               (a, b) =>
                 new Date(a.created_at).getTime() -
@@ -259,6 +269,12 @@ function ChatRoom({ conversationId, user, onBack }) {
         },
         ({ new: message }) => {
           if (!active) return;
+          if (isExpiredReadMessage(message)) {
+            setMessages((current) =>
+              current.filter((item) => item.id !== message.id),
+            );
+            return;
+          }
           setMessages((current) =>
             current
               .map((item) => (item.id === message.id ? message : item))
@@ -304,7 +320,7 @@ function ChatRoom({ conversationId, user, onBack }) {
                 (a, b) =>
                   new Date(a.created_at).getTime() -
                   new Date(b.created_at).getTime(),
-              );
+              ).filter((message) => !isExpiredReadMessage(message));
             });
           }
           if (conversationResult.error) {
@@ -360,6 +376,31 @@ function ChatRoom({ conversationId, user, onBack }) {
       void supabase.removeChannel(conversationChannel);
     };
   }, [conversationId, user.id]);
+
+  useEffect(() => {
+    const expiryTimes = messages
+      .filter((message) => message.read_at)
+      .map(
+        (message) =>
+          new Date(message.read_at).getTime() + READ_MESSAGE_RETENTION_MS,
+      )
+      .filter(Number.isFinite);
+    if (expiryTimes.length === 0) return;
+
+    const timeout = window.setTimeout(() => {
+      const now = Date.now();
+      setMessages((current) =>
+        current.filter(
+          (message) =>
+            !message.read_at ||
+            new Date(message.read_at).getTime() + READ_MESSAGE_RETENTION_MS >
+              now,
+        ),
+      );
+    }, Math.max(0, Math.min(...expiryTimes) - Date.now()));
+
+    return () => window.clearTimeout(timeout);
+  }, [messages]);
 
   useEffect(() => {
     if (loading || document.visibilityState !== "visible") return;

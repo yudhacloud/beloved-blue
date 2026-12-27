@@ -4,6 +4,10 @@ alter table public.messages
 create index if not exists messages_conversation_read_at_idx
   on public.messages (conversation_id, read_at);
 
+create index if not exists messages_read_at_idx
+  on public.messages (read_at)
+  where read_at is not null;
+
 drop policy if exists "messages_mark_read" on public.messages;
 
 create policy "messages_mark_read"
